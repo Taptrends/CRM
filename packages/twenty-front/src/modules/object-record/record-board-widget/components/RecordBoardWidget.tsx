@@ -12,11 +12,11 @@ const StyledBoardContainer = styled.div`
 `;
 
 type RecordBoardWidgetProps = {
-  isReadOnly?: boolean;
+  isUIEditable?: boolean;
 };
 
 export const RecordBoardWidget = ({
-  isReadOnly = true,
+  isUIEditable = false,
 }: RecordBoardWidgetProps) => {
   const { objectNameSingular, recordIndexId, viewBarInstanceId } =
     useRecordIndexContextOrThrow();
@@ -25,7 +25,8 @@ export const RecordBoardWidget = ({
     <>
       <RecordBoardWidgetViewSettingsReadOnlyEffect
         recordBoardId={recordIndexId}
-        isViewSettingsReadOnly={isReadOnly}
+        isViewSettingsReadOnly={!isUIEditable}
+        isRecordCellsNonEditable={!isUIEditable}
       />
       <StyledBoardContainer>
         <RecordBoardContainer

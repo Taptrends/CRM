@@ -1,34 +1,27 @@
 import { Injectable } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-
-import { Repository } from 'typeorm';
 
 import { WorkspaceCacheProvider } from 'src/engine/workspace-cache/interfaces/workspace-cache-provider.service';
 
-import { ApplicationEntity } from 'src/engine/core-modules/application/application.entity';
 import { FlatApplicationCacheMaps } from 'src/engine/core-modules/application/types/flat-application-cache-maps.type';
 import { fromApplicationEntityToFlatApplication } from 'src/engine/core-modules/application/utils/from-application-entity-to-flat-application.util';
 import { WorkspaceCache } from 'src/engine/workspace-cache/decorators/workspace-cache.decorator';
+import { WorkspaceCacheRecomputeContext } from 'src/engine/workspace-cache/services/workspace-cache-recompute-context';
+import { type CacheEntityFetchShape } from 'src/engine/workspace-cache/types/cache-entity-fetch-shape.type';
 
 @Injectable()
 @WorkspaceCache('flatApplicationMaps', { packingPonderation: 1 })
 export class WorkspaceFlatApplicationMapCacheService extends WorkspaceCacheProvider<FlatApplicationCacheMaps> {
-  constructor(
-    @InjectRepository(ApplicationEntity)
-    private readonly applicationRepository: Repository<ApplicationEntity>,
-  ) {
-    super();
-  }
+  override readonly fetchRequirements = {
+    application: true,
+  } as const satisfies CacheEntityFetchShape;
 
-  async computeForCache(
+  computeForCache(
     workspaceId: string,
-  ): Promise<FlatApplicationCacheMaps> {
-    const applicationEntities = await this.applicationRepository.find({
-      where: {
-        workspaceId,
-      },
-      withDeleted: true,
-    });
+    recomputeContext: WorkspaceCacheRecomputeContext,
+  ): FlatApplicationCacheMaps {
+    const { application: applicationEntities } = recomputeContext.getRowsByName(
+      this.fetchRequirements,
+    );
 
     const flatApplicationMaps: FlatApplicationCacheMaps = {
       byId: {},

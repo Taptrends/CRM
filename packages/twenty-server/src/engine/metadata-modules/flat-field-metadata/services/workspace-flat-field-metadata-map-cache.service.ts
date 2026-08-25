@@ -1,12 +1,9 @@
 import { Injectable } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
 
-import { Repository } from 'typeorm';
+import { isDefined } from 'twenty-shared/utils';
 
-import { WorkspaceCacheProvider } from 'src/engine/workspace-cache/interfaces/workspace-cache-provider.service';
+import { FlatEntityMapCacheProvider } from 'src/engine/workspace-cache/interfaces/flat-entity-map-cache-provider.service';
 
-import { ApplicationEntity } from 'src/engine/core-modules/application/application.entity';
-import { FieldMetadataEntity } from 'src/engine/metadata-modules/field-metadata/field-metadata.entity';
 import { createEmptyFlatEntityMaps } from 'src/engine/metadata-modules/flat-entity/constant/create-empty-flat-entity-maps.constant';
 import { FlatEntityMaps } from 'src/engine/metadata-modules/flat-entity/types/flat-entity-maps.type';
 import { FlatFieldMetadata } from 'src/engine/metadata-modules/flat-field-metadata/types/flat-field-metadata.type';
@@ -14,52 +11,44 @@ import { type CompactFlatFieldMetadataMaps } from 'src/engine/metadata-modules/f
 import { compactFlatFieldMetadataMaps } from 'src/engine/metadata-modules/flat-field-metadata/utils/compact-flat-field-metadata-maps.util';
 import { expandFlatFieldMetadataMaps } from 'src/engine/metadata-modules/flat-field-metadata/utils/expand-flat-field-metadata-maps.util';
 import { fromFieldMetadataEntityToFlatFieldMetadata } from 'src/engine/metadata-modules/flat-field-metadata/utils/from-field-metadata-entity-to-flat-field-metadata.util';
-import { IndexMetadataEntity } from 'src/engine/metadata-modules/index-metadata/index-metadata.entity';
-import { computeUniqueFieldMetadataIdsFromIndexEntities } from 'src/engine/metadata-modules/index-metadata/utils/compute-unique-field-metadata-ids-from-index-entities.util';
-import { ObjectMetadataEntity } from 'src/engine/metadata-modules/object-metadata/object-metadata.entity';
-import { SearchFieldMetadataEntity } from 'src/engine/metadata-modules/search-field-metadata/search-field-metadata.entity';
-import { ViewFieldEntity } from 'src/engine/metadata-modules/view-field/entities/view-field.entity';
-import { ViewFilterEntity } from 'src/engine/metadata-modules/view-filter/entities/view-filter.entity';
-import { ViewGroupEntity } from 'src/engine/metadata-modules/view-group/entities/view-group.entity';
-import { ViewEntity } from 'src/engine/metadata-modules/view/entities/view.entity';
-import { InjectWorkspaceScopedRepository } from 'src/engine/twenty-orm/workspace-scoped-repository/inject-workspace-scoped-repository.decorator';
-import { WorkspaceScopedRepository } from 'src/engine/twenty-orm/workspace-scoped-repository/workspace-scoped-repository';
+import { computeUniqueFieldMetadataIdsFromIndexes } from 'src/engine/metadata-modules/index-metadata/utils/compute-unique-field-metadata-ids-from-indexes.util';
 import { WorkspaceCache } from 'src/engine/workspace-cache/decorators/workspace-cache.decorator';
+import { WorkspaceCacheRecomputeContext } from 'src/engine/workspace-cache/services/workspace-cache-recompute-context';
+import { type CacheFetchableEntity } from 'src/engine/workspace-cache/types/cache-entity-fetch-shape.type';
 import { createIdToUniversalIdentifierMap } from 'src/engine/workspace-cache/utils/create-id-to-universal-identifier-map.util';
 import { regroupEntitiesByRelatedEntityId } from 'src/engine/workspace-cache/utils/regroup-entities-by-related-entity-id';
 import { addFlatEntityToFlatEntityMapsThroughMutationOrThrow } from 'src/engine/workspace-manager/workspace-migration/utils/add-flat-entity-to-flat-entity-maps-through-mutation-or-throw.util';
-import { ViewSortEntity } from 'src/engine/metadata-modules/view-sort/entities/view-sort.entity';
 
 @Injectable()
 @WorkspaceCache('flatFieldMetadataMaps', { packingPonderation: 64 })
-export class WorkspaceFlatFieldMetadataMapCacheService extends WorkspaceCacheProvider<
-  FlatEntityMaps<FlatFieldMetadata>,
+export class WorkspaceFlatFieldMetadataMapCacheService extends FlatEntityMapCacheProvider<
+  'fieldMetadata',
   CompactFlatFieldMetadataMaps
 > {
-  constructor(
-    @InjectRepository(FieldMetadataEntity)
-    private readonly fieldMetadataRepository: Repository<FieldMetadataEntity>,
-    @InjectWorkspaceScopedRepository(IndexMetadataEntity)
-    private readonly indexMetadataRepository: WorkspaceScopedRepository<IndexMetadataEntity>,
-    @InjectRepository(ObjectMetadataEntity)
-    private readonly objectMetadataRepository: Repository<ObjectMetadataEntity>,
-    @InjectRepository(ApplicationEntity)
-    private readonly applicationRepository: Repository<ApplicationEntity>,
-    @InjectWorkspaceScopedRepository(ViewFieldEntity)
-    private readonly viewFieldRepository: WorkspaceScopedRepository<ViewFieldEntity>,
-    @InjectWorkspaceScopedRepository(ViewFilterEntity)
-    private readonly viewFilterRepository: WorkspaceScopedRepository<ViewFilterEntity>,
-    @InjectWorkspaceScopedRepository(ViewGroupEntity)
-    private readonly viewGroupRepository: WorkspaceScopedRepository<ViewGroupEntity>,
-    @InjectWorkspaceScopedRepository(ViewSortEntity)
-    private readonly viewSortRepository: WorkspaceScopedRepository<ViewSortEntity>,
-    @InjectWorkspaceScopedRepository(ViewEntity)
-    private readonly viewRepository: WorkspaceScopedRepository<ViewEntity>,
-    @InjectWorkspaceScopedRepository(SearchFieldMetadataEntity)
-    private readonly searchFieldMetadataRepository: WorkspaceScopedRepository<SearchFieldMetadataEntity>,
-  ) {
-    super();
-  }
+  override readonly fetchRequirements = {
+    fieldMetadata: true,
+    index: ['id', 'isUnique', 'isSystemSideEffect'],
+    indexFieldMetadata: [
+      'id',
+      'indexMetadataId',
+      'fieldMetadataId',
+      'subFieldName',
+    ],
+    objectMetadata: ['id', 'universalIdentifier'],
+    application: ['id', 'universalIdentifier'],
+    viewField: ['id', 'universalIdentifier', 'fieldMetadataId'],
+    viewFilter: ['id', 'universalIdentifier', 'fieldMetadataId'],
+    viewSort: ['id', 'universalIdentifier', 'fieldMetadataId'],
+    view: [
+      'id',
+      'universalIdentifier',
+      'kanbanAggregateOperationFieldMetadataId',
+      'calendarFieldMetadataId',
+      'calendarEndFieldMetadataId',
+      'mainGroupByFieldMetadataId',
+    ],
+    searchFieldMetadata: ['id', 'universalIdentifier', 'fieldMetadataId'],
+  } as const;
 
   override compactForStorage(
     data: FlatEntityMaps<FlatFieldMetadata>,
@@ -73,66 +62,22 @@ export class WorkspaceFlatFieldMetadataMapCacheService extends WorkspaceCachePro
     return expandFlatFieldMetadataMaps(compactData);
   }
 
-  async computeForCache(
+  computeForCache(
     workspaceId: string,
-  ): Promise<FlatEntityMaps<FlatFieldMetadata>> {
-    const [
-      fieldMetadatas,
-      indexMetadatas,
-      objectMetadatas,
-      applications,
-      viewFields,
-      viewFilters,
-      viewSorts,
-      views,
-      searchFieldMetadatas,
-    ] = await Promise.all([
-      this.fieldMetadataRepository.find({
-        where: { workspaceId },
-        withDeleted: true,
-      }),
-      this.indexMetadataRepository.find(workspaceId, {
-        where: { isUnique: true },
-        relations: ['indexFieldMetadatas'],
-        withDeleted: true,
-      }),
-      this.objectMetadataRepository.find({
-        where: { workspaceId },
-        select: ['id', 'universalIdentifier'],
-        withDeleted: true,
-      }),
-      this.applicationRepository.find({
-        where: { workspaceId },
-        select: ['id', 'universalIdentifier'],
-        withDeleted: true,
-      }),
-      this.viewFieldRepository.find(workspaceId, {
-        select: ['id', 'universalIdentifier', 'fieldMetadataId'],
-        withDeleted: true,
-      }),
-      this.viewFilterRepository.find(workspaceId, {
-        select: ['id', 'universalIdentifier', 'fieldMetadataId'],
-        withDeleted: true,
-      }),
-      this.viewSortRepository.find(workspaceId, {
-        select: ['id', 'universalIdentifier', 'fieldMetadataId'],
-        withDeleted: true,
-      }),
-      this.viewRepository.find(workspaceId, {
-        select: [
-          'id',
-          'universalIdentifier',
-          'kanbanAggregateOperationFieldMetadataId',
-          'calendarFieldMetadataId',
-          'calendarEndFieldMetadataId',
-          'mainGroupByFieldMetadataId',
-        ],
-        withDeleted: true,
-      }),
-      this.searchFieldMetadataRepository.find(workspaceId, {
-        select: ['id', 'universalIdentifier', 'fieldMetadataId'],
-      }),
-    ]);
+    recomputeContext: WorkspaceCacheRecomputeContext,
+  ): FlatEntityMaps<FlatFieldMetadata> {
+    const {
+      fieldMetadata: fieldMetadatas,
+      index: indexMetadatas,
+      indexFieldMetadata: indexFieldMetadatas,
+      objectMetadata: objectMetadatas,
+      application: applications,
+      viewField: viewFields,
+      viewFilter: viewFilters,
+      viewSort: viewSorts,
+      view: views,
+      searchFieldMetadata: searchFieldMetadatas,
+    } = recomputeContext.getRowsByName(this.fetchRequirements);
 
     const [
       viewFieldsByFieldId,
@@ -187,8 +132,34 @@ export class WorkspaceFlatFieldMetadataMapCacheService extends WorkspaceCachePro
     const applicationIdToUniversalIdentifierMap =
       createIdToUniversalIdentifierMap(applications);
 
-    const uniqueFieldMetadataIds =
-      computeUniqueFieldMetadataIdsFromIndexEntities(indexMetadatas);
+    const indexFieldMetadatasByIndexMetadataId = new Map<
+      string,
+      CacheFetchableEntity<'indexFieldMetadata'>[]
+    >();
+
+    for (const indexFieldMetadata of indexFieldMetadatas) {
+      const existingIndexFieldMetadatas =
+        indexFieldMetadatasByIndexMetadataId.get(
+          indexFieldMetadata.indexMetadataId,
+        );
+
+      if (isDefined(existingIndexFieldMetadatas)) {
+        existingIndexFieldMetadatas.push(indexFieldMetadata);
+      } else {
+        indexFieldMetadatasByIndexMetadataId.set(
+          indexFieldMetadata.indexMetadataId,
+          [indexFieldMetadata],
+        );
+      }
+    }
+
+    const uniqueFieldMetadataIds = computeUniqueFieldMetadataIdsFromIndexes(
+      indexMetadatas.map((indexMetadata) => ({
+        ...indexMetadata,
+        indexFieldMetadatas:
+          indexFieldMetadatasByIndexMetadataId.get(indexMetadata.id) ?? [],
+      })),
+    );
 
     const flatFieldMetadataMaps = createEmptyFlatEntityMaps();
 

@@ -1,46 +1,39 @@
 import { Injectable } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
 
-import { Repository } from 'typeorm';
+import { isDefined } from 'twenty-shared/utils';
 
-import { WorkspaceCacheProvider } from 'src/engine/workspace-cache/interfaces/workspace-cache-provider.service';
+import { FlatEntityMapCacheProvider } from 'src/engine/workspace-cache/interfaces/flat-entity-map-cache-provider.service';
 
-import { ApplicationEntity } from 'src/engine/core-modules/application/application.entity';
-import { ApplicationVariableEntity } from 'src/engine/core-modules/application/application-variable/application-variable.entity';
 import { createEmptyFlatEntityMaps } from 'src/engine/metadata-modules/flat-entity/constant/create-empty-flat-entity-maps.constant';
 import { type FlatApplicationVariableMaps } from 'src/engine/metadata-modules/flat-application-variable/types/flat-application-variable-maps.type';
 import { fromApplicationVariableEntityToFlatApplicationVariable } from 'src/engine/metadata-modules/flat-application-variable/utils/from-application-variable-entity-to-flat-application-variable.util';
 import { WorkspaceCache } from 'src/engine/workspace-cache/decorators/workspace-cache.decorator';
+import { WorkspaceCacheRecomputeContext } from 'src/engine/workspace-cache/services/workspace-cache-recompute-context';
 import { createIdToUniversalIdentifierMap } from 'src/engine/workspace-cache/utils/create-id-to-universal-identifier-map.util';
 import { addFlatEntityToFlatEntityMapsThroughMutationOrThrow } from 'src/engine/workspace-manager/workspace-migration/utils/add-flat-entity-to-flat-entity-maps-through-mutation-or-throw.util';
 
 @Injectable()
 @WorkspaceCache('flatApplicationVariableMaps', { packingPonderation: 1 })
-export class WorkspaceFlatApplicationVariableMapCacheService extends WorkspaceCacheProvider<FlatApplicationVariableMaps> {
-  constructor(
-    @InjectRepository(ApplicationVariableEntity)
-    private readonly applicationVariableRepository: Repository<ApplicationVariableEntity>,
-    @InjectRepository(ApplicationEntity)
-    private readonly applicationRepository: Repository<ApplicationEntity>,
-  ) {
-    super();
-  }
+export class WorkspaceFlatApplicationVariableMapCacheService extends FlatEntityMapCacheProvider<'applicationVariable'> {
+  override readonly fetchRequirements = {
+    applicationVariable: true,
+    application: ['id', 'universalIdentifier', 'deletedAt'],
+  } as const;
 
-  async computeForCache(
+  computeForCache(
     workspaceId: string,
-  ): Promise<FlatApplicationVariableMaps> {
-    const [applicationVariables, applications] = await Promise.all([
-      this.applicationVariableRepository.find({
-        where: { workspaceId },
-      }),
-      this.applicationRepository.find({
-        where: { workspaceId },
-        select: ['id', 'universalIdentifier'],
-      }),
-    ]);
+    recomputeContext: WorkspaceCacheRecomputeContext,
+  ): FlatApplicationVariableMaps {
+    const {
+      applicationVariable: applicationVariables,
+      application: applications,
+    } = recomputeContext.getRowsByName(this.fetchRequirements);
 
     const applicationIdToUniversalIdentifierMap =
-      createIdToUniversalIdentifierMap(applications);
+      createIdToUniversalIdentifierMap(
+        // the previous application fetch excluded soft-deleted rows
+        applications.filter((application) => !isDefined(application.deletedAt)),
+      );
 
     const flatApplicationVariableMaps = createEmptyFlatEntityMaps();
 

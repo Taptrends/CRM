@@ -20,6 +20,7 @@ import { getMetadataSerializedRelationNames } from 'src/engine/metadata-modules/
 import { createSearchFieldMetadatasByTsVectorFieldIdAccessor } from 'src/engine/metadata-modules/flat-search-field-metadata/utils/create-search-field-metadatas-by-ts-vector-field-id-accessor.util';
 import { WorkspaceMetadataVersionService } from 'src/engine/metadata-modules/workspace-metadata-version/services/workspace-metadata-version.service';
 import { WorkspaceCacheService } from 'src/engine/workspace-cache/services/workspace-cache.service';
+import { type WorkspaceCacheKeyName } from 'src/engine/workspace-cache/types/workspace-cache-key.type';
 import { WorkspaceMigration } from 'src/engine/workspace-manager/workspace-migration/workspace-migration-builder/types/workspace-migration.type';
 import {
   WorkspaceMigrationRunnerException,
@@ -44,26 +45,24 @@ export class WorkspaceMigrationRunnerService {
     private readonly twentyConfigService: TwentyConfigService,
   ) {}
 
-  private getLegacyCacheInvalidationPromises({
-    allFlatEntityMapsKeys,
-    workspaceId,
-  }: {
-    allFlatEntityMapsKeys: (keyof AllFlatEntityMaps)[];
-    workspaceId: string;
-  }): Promise<void>[] {
-    const asyncOperations: Promise<void>[] = [];
+  private getLegacyCacheInvalidation(
+    allFlatEntityMapsKeys: (keyof AllFlatEntityMaps)[],
+  ): {
+    shouldIncrementMetadataGraphqlSchemaVersion: boolean;
+    legacyCacheKeyBatches: WorkspaceCacheKeyName[][];
+  } {
     const flatMapsKeysSet = new Set(allFlatEntityMapsKeys);
+    const legacyCacheKeyBatches: WorkspaceCacheKeyName[][] = [];
 
     const shouldIncrementMetadataGraphqlSchemaVersion =
       flatMapsKeysSet.has('flatObjectMetadataMaps') ||
       flatMapsKeysSet.has('flatFieldMetadataMaps');
 
     if (shouldIncrementMetadataGraphqlSchemaVersion) {
-      asyncOperations.push(
-        this.workspaceMetadataVersionService.incrementMetadataVersion(
-          workspaceId,
-        ),
-      );
+      legacyCacheKeyBatches.push([
+        'ORMEntityMetadatas',
+        'graphQLResolverNameMap',
+      ]);
     }
 
     const shouldInvalidateRoleMapCache =
@@ -75,36 +74,24 @@ export class WorkspaceMigrationRunnerService {
       flatMapsKeysSet.has('flatFieldPermissionMaps') ||
       flatMapsKeysSet.has('flatRolePermissionFlagMaps');
 
-    if (shouldIncrementMetadataGraphqlSchemaVersion) {
-      asyncOperations.push(
-        this.workspaceCacheService.invalidateAndRecompute(workspaceId, [
-          'ORMEntityMetadatas',
-          'graphQLResolverNameMap',
-        ]),
-      );
-    }
-
     if (shouldInvalidateRoleMapCache || shouldInvalidateRolesPermissionsCache) {
-      asyncOperations.push(
-        this.workspaceCacheService.invalidateAndRecompute(workspaceId, [
-          'rolesPermissions',
-          'userWorkspaceRoleMap',
-          'flatRoleTargetMaps',
-          'apiKeyRoleMap',
-          'flatRoleTargetByAgentIdMaps',
-        ]),
-      );
+      legacyCacheKeyBatches.push([
+        'rolesPermissions',
+        'userWorkspaceRoleMap',
+        'flatRoleTargetMaps',
+        'apiKeyRoleMap',
+        'flatRoleTargetByAgentIdMaps',
+      ]);
     }
 
     if (flatMapsKeysSet.has('flatApplicationVariableMaps')) {
-      asyncOperations.push(
-        this.workspaceCacheService.invalidateAndRecompute(workspaceId, [
-          'applicationVariableMaps',
-        ]),
-      );
+      legacyCacheKeyBatches.push(['applicationVariableMaps']);
     }
 
-    return asyncOperations;
+    return {
+      shouldIncrementMetadataGraphqlSchemaVersion,
+      legacyCacheKeyBatches,
+    };
   }
 
   async invalidateCache({
@@ -119,17 +106,42 @@ export class WorkspaceMigrationRunnerService {
       `Cache invalidation ${allFlatEntityMapsKeys.join()}`,
     );
 
+    // All the invalidations below recompute from the same post-commit state,
+    // so one context pre-resolved for the union of the main and legacy key
+    // sets executes a single fetch plan that every batch shares.
+    const {
+      shouldIncrementMetadataGraphqlSchemaVersion,
+      legacyCacheKeyBatches,
+    } = this.getLegacyCacheInvalidation(allFlatEntityMapsKeys);
+
+    const recomputeContext =
+      await this.workspaceCacheService.prepareRecomputeContext(workspaceId, [
+        ...allFlatEntityMapsKeys,
+        ...legacyCacheKeyBatches.flat(),
+      ]);
+
     await this.flatEntityMapsCacheService.invalidateFlatEntityMaps({
       workspaceId,
       flatMapsKeys: allFlatEntityMapsKeys,
+      recomputeContext,
     });
 
-    const invalidationResults = await Promise.allSettled(
-      this.getLegacyCacheInvalidationPromises({
-        allFlatEntityMapsKeys,
-        workspaceId,
-      }),
-    );
+    const invalidationResults = await Promise.allSettled([
+      ...(shouldIncrementMetadataGraphqlSchemaVersion
+        ? [
+            this.workspaceMetadataVersionService.incrementMetadataVersion(
+              workspaceId,
+            ),
+          ]
+        : []),
+      ...legacyCacheKeyBatches.map((legacyCacheKeys) =>
+        this.workspaceCacheService.invalidateAndRecompute(
+          workspaceId,
+          legacyCacheKeys,
+          recomputeContext,
+        ),
+      ),
+    ]);
 
     const invalidationFailures = invalidationResults.filter(
       (result) => result.status === 'rejected',

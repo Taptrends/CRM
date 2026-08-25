@@ -1,102 +1,45 @@
 import { Injectable } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
 
-import { Repository } from 'typeorm';
+import { FlatEntityMapCacheProvider } from 'src/engine/workspace-cache/interfaces/flat-entity-map-cache-provider.service';
 
-import { WorkspaceCacheProvider } from 'src/engine/workspace-cache/interfaces/workspace-cache-provider.service';
-
-import { ApplicationEntity } from 'src/engine/core-modules/application/application.entity';
 import { createEmptyFlatEntityMaps } from 'src/engine/metadata-modules/flat-entity/constant/create-empty-flat-entity-maps.constant';
 import { type FlatEntityMaps } from 'src/engine/metadata-modules/flat-entity/types/flat-entity-maps.type';
 import { type FlatRole } from 'src/engine/metadata-modules/flat-role/types/flat-role.type';
 import { fromRoleEntityToFlatRole } from 'src/engine/metadata-modules/flat-role/utils/from-role-entity-to-flat-role.util';
-import { FieldPermissionEntity } from 'src/engine/metadata-modules/object-permission/field-permission/field-permission.entity';
-import { ObjectPermissionEntity } from 'src/engine/metadata-modules/object-permission/object-permission.entity';
-import { RolePermissionFlagEntity } from 'src/engine/metadata-modules/role-permission-flag/role-permission-flag.entity';
-import { RoleTargetEntity } from 'src/engine/metadata-modules/role-target/role-target.entity';
-import { RoleEntity } from 'src/engine/metadata-modules/role/role.entity';
-import { RowLevelPermissionPredicateGroupEntity } from 'src/engine/metadata-modules/row-level-permission-predicate/entities/row-level-permission-predicate-group.entity';
-import { RowLevelPermissionPredicateEntity } from 'src/engine/metadata-modules/row-level-permission-predicate/entities/row-level-permission-predicate.entity';
-import { InjectWorkspaceScopedRepository } from 'src/engine/twenty-orm/workspace-scoped-repository/inject-workspace-scoped-repository.decorator';
-import { WorkspaceScopedRepository } from 'src/engine/twenty-orm/workspace-scoped-repository/workspace-scoped-repository';
 import { WorkspaceCache } from 'src/engine/workspace-cache/decorators/workspace-cache.decorator';
+import { WorkspaceCacheRecomputeContext } from 'src/engine/workspace-cache/services/workspace-cache-recompute-context';
 import { createIdToUniversalIdentifierMap } from 'src/engine/workspace-cache/utils/create-id-to-universal-identifier-map.util';
 import { regroupEntitiesByRelatedEntityId } from 'src/engine/workspace-cache/utils/regroup-entities-by-related-entity-id';
 import { addFlatEntityToFlatEntityMapsThroughMutationOrThrow } from 'src/engine/workspace-manager/workspace-migration/utils/add-flat-entity-to-flat-entity-maps-through-mutation-or-throw.util';
 
 @Injectable()
 @WorkspaceCache('flatRoleMaps', { packingPonderation: 1 })
-export class WorkspaceFlatRoleMapCacheService extends WorkspaceCacheProvider<
-  FlatEntityMaps<FlatRole>
-> {
-  constructor(
-    @InjectWorkspaceScopedRepository(RoleEntity)
-    private readonly roleRepository: WorkspaceScopedRepository<RoleEntity>,
-    @InjectRepository(ApplicationEntity)
-    private readonly applicationRepository: Repository<ApplicationEntity>,
-    @InjectWorkspaceScopedRepository(RoleTargetEntity)
-    private readonly roleTargetRepository: WorkspaceScopedRepository<RoleTargetEntity>,
-    @InjectWorkspaceScopedRepository(ObjectPermissionEntity)
-    private readonly objectPermissionRepository: WorkspaceScopedRepository<ObjectPermissionEntity>,
-    @InjectRepository(RolePermissionFlagEntity)
-    private readonly rolePermissionFlagRepository: Repository<RolePermissionFlagEntity>,
-    @InjectWorkspaceScopedRepository(FieldPermissionEntity)
-    private readonly fieldPermissionRepository: WorkspaceScopedRepository<FieldPermissionEntity>,
-    @InjectWorkspaceScopedRepository(RowLevelPermissionPredicateEntity)
-    private readonly rowLevelPermissionPredicateRepository: WorkspaceScopedRepository<RowLevelPermissionPredicateEntity>,
-    @InjectWorkspaceScopedRepository(RowLevelPermissionPredicateGroupEntity)
-    private readonly rowLevelPermissionPredicateGroupRepository: WorkspaceScopedRepository<RowLevelPermissionPredicateGroupEntity>,
-  ) {
-    super();
-  }
+export class WorkspaceFlatRoleMapCacheService extends FlatEntityMapCacheProvider<'role'> {
+  override readonly fetchRequirements = {
+    role: true,
+    application: ['id', 'universalIdentifier'],
+    roleTarget: ['id', 'universalIdentifier', 'roleId'],
+    objectPermission: ['id', 'universalIdentifier', 'roleId'],
+    rolePermissionFlag: ['id', 'universalIdentifier', 'roleId'],
+    fieldPermission: ['id', 'universalIdentifier', 'roleId'],
+    rowLevelPermissionPredicate: ['id', 'universalIdentifier', 'roleId'],
+    rowLevelPermissionPredicateGroup: ['id', 'universalIdentifier', 'roleId'],
+  } as const;
 
-  async computeForCache(
+  computeForCache(
     workspaceId: string,
-  ): Promise<FlatEntityMaps<FlatRole>> {
-    const [
-      roles,
-      applications,
-      roleTargets,
-      objectPermissions,
-      rolePermissionFlags,
-      fieldPermissions,
-      rowLevelPermissionPredicates,
-      rowLevelPermissionPredicateGroups,
-    ] = await Promise.all([
-      this.roleRepository.find(workspaceId, {
-        withDeleted: true,
-      }),
-      this.applicationRepository.find({
-        where: { workspaceId },
-        select: ['id', 'universalIdentifier'],
-        withDeleted: true,
-      }),
-      this.roleTargetRepository.find(workspaceId, {
-        select: ['id', 'universalIdentifier', 'roleId'],
-        withDeleted: true,
-      }),
-      this.objectPermissionRepository.find(workspaceId, {
-        select: ['id', 'universalIdentifier', 'roleId'],
-        withDeleted: true,
-      }),
-      this.rolePermissionFlagRepository.find({
-        where: { workspaceId },
-        select: ['id', 'universalIdentifier', 'roleId'],
-        withDeleted: true,
-      }),
-      this.fieldPermissionRepository.find(workspaceId, {
-        select: ['id', 'universalIdentifier', 'roleId'],
-        withDeleted: true,
-      }),
-      this.rowLevelPermissionPredicateRepository.find(workspaceId, {
-        select: ['id', 'universalIdentifier', 'roleId'],
-        withDeleted: true,
-      }),
-      this.rowLevelPermissionPredicateGroupRepository.find(workspaceId, {
-        select: ['id', 'universalIdentifier', 'roleId'],
-        withDeleted: true,
-      }),
-    ]);
+    recomputeContext: WorkspaceCacheRecomputeContext,
+  ): FlatEntityMaps<FlatRole> {
+    const {
+      role: roles,
+      application: applications,
+      roleTarget: roleTargets,
+      objectPermission: objectPermissions,
+      rolePermissionFlag: rolePermissionFlags,
+      fieldPermission: fieldPermissions,
+      rowLevelPermissionPredicate: rowLevelPermissionPredicates,
+      rowLevelPermissionPredicateGroup: rowLevelPermissionPredicateGroups,
+    } = recomputeContext.getRowsByName(this.fetchRequirements);
 
     const [
       roleTargetsByRoleId,

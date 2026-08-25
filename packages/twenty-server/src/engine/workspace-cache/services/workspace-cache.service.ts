@@ -5,9 +5,12 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { DiscoveryService, Reflector } from '@nestjs/core';
+import { InjectDataSource } from '@nestjs/typeorm';
 
 import * as Sentry from '@sentry/node';
 import crypto from 'crypto';
+
+import { DataSource } from 'typeorm';
 
 import { isDefined, isValidUuid } from 'twenty-shared/utils';
 
@@ -19,6 +22,7 @@ import { CacheStorageNamespace } from 'src/engine/core-modules/cache-storage/typ
 import { TwentyConfigService } from 'src/engine/core-modules/twenty-config/twenty-config.service';
 import { PromiseMemoizer } from 'src/engine/twenty-orm/storage/promise-memoizer.storage';
 import { WorkspaceCacheMetricsService } from 'src/engine/workspace-cache/services/workspace-cache-metrics.service';
+import { WorkspaceCacheRecomputeContext } from 'src/engine/workspace-cache/services/workspace-cache-recompute-context';
 import {
   WORKSPACE_CACHE_KEY,
   WORKSPACE_CACHE_OPTIONS,
@@ -106,6 +110,8 @@ export class WorkspaceCacheService implements OnModuleInit, OnModuleDestroy {
   constructor(
     @InjectCacheStorage(CacheStorageNamespace.EngineWorkspace)
     private readonly cacheStorage: CacheStorageService,
+    @InjectDataSource()
+    private readonly coreDataSource: DataSource,
     private readonly discoveryService: DiscoveryService,
     private readonly reflector: Reflector,
     private readonly cacheMetricsService: WorkspaceCacheMetricsService,
@@ -285,9 +291,36 @@ export class WorkspaceCacheService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
+  // For callers issuing several invalidateAndRecompute calls over the same
+  // post-commit state (e.g. the migration runner's fan-out): one context
+  // pre-resolved for the union of every batch's keys lets all batches share
+  // a single fetch plan.
+  public async prepareRecomputeContext(
+    workspaceId: string,
+    cacheKeyNames: WorkspaceCacheKeyName[],
+  ): Promise<WorkspaceCacheRecomputeContext> {
+    const recomputeContext = new WorkspaceCacheRecomputeContext(
+      this.coreDataSource,
+      workspaceId,
+    );
+
+    await recomputeContext.resolveFetchShapes(
+      this.collectFetchShapes(cacheKeyNames),
+    );
+
+    return recomputeContext;
+  }
+
+  private collectFetchShapes(cacheKeyNames: WorkspaceCacheKeyName[]) {
+    return cacheKeyNames.map(
+      (keyName) => this.getProviderOrThrow(keyName).fetchRequirements,
+    );
+  }
+
   public async invalidateAndRecompute(
     workspaceId: string,
     cacheKeyNames: WorkspaceCacheKeyName[],
+    recomputeContext?: WorkspaceCacheRecomputeContext,
   ): Promise<void> {
     return Sentry.startSpan(
       {
@@ -300,9 +333,14 @@ export class WorkspaceCacheService implements OnModuleInit, OnModuleDestroy {
         await this.memoizer.clearKeys(`${workspaceId}-`);
 
         await this.flush(workspaceId, cacheKeyNames);
-        await this.recomputeDataFromProvider(workspaceId, cacheKeyNames, {
-          strategy: 'mint',
-        });
+        await this.recomputeDataFromProvider(
+          workspaceId,
+          cacheKeyNames,
+          {
+            strategy: 'mint',
+          },
+          recomputeContext,
+        );
 
         // Clear memoizer again after recomputation to evict any stale entries
         // cached by concurrent getOrRecompute calls during the flush window.
@@ -501,12 +539,23 @@ export class WorkspaceCacheService implements OnModuleInit, OnModuleDestroy {
     workspaceId: string,
     cacheKeyNames: WorkspaceCacheKeyName[],
     hashResolution: RecomputeHashResolution,
+    sharedRecomputeContext?: WorkspaceCacheRecomputeContext,
   ): Promise<CacheEntriesResult> {
     const result: CacheEntriesResult = { data: {}, hashes: {} };
 
     if (cacheKeyNames.length === 0) {
       return result;
     }
+
+    const recomputeContext =
+      sharedRecomputeContext ??
+      new WorkspaceCacheRecomputeContext(this.coreDataSource, workspaceId);
+
+    // No-op for keys a shared context already covers; fetches the plan of the
+    // remaining ones in one round before any provider runs.
+    await recomputeContext.resolveFetchShapes(
+      this.collectFetchShapes(cacheKeyNames),
+    );
 
     const computePromises = cacheKeyNames.map(async (keyName) => {
       const provider = this.getProviderOrThrow(keyName);
@@ -525,7 +574,7 @@ export class WorkspaceCacheService implements OnModuleInit, OnModuleDestroy {
               'cache.local_data_only': isLocalDataOnly,
             },
           },
-          () => provider.computeForCache(workspaceId),
+          () => provider.computeForCache(workspaceId, recomputeContext),
         );
 
         if (hashResolution.strategy === 'mint') {

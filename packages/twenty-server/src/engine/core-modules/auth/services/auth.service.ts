@@ -10,6 +10,7 @@ import { PasswordUpdateNotifyEmail, renderEmail } from 'twenty-emails';
 import { PermissionFlagType } from 'twenty-shared/constants';
 import { AppPath, ConnectedAccountProvider } from 'twenty-shared/types';
 import { isNonEmptyString } from '@sniptt/guards';
+import { type Request } from 'express';
 import { assertIsDefinedOrThrow, isDefined } from 'twenty-shared/utils';
 import { IsNull, Repository } from 'typeorm';
 
@@ -74,6 +75,7 @@ import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.ent
 import { workspaceValidator } from 'src/engine/core-modules/workspace/workspace.validate';
 import { PermissionsService } from 'src/engine/metadata-modules/permissions/permissions.service';
 import { getDomainFromEmail } from 'src/utils/get-domain-from-email';
+import { getRequestBaseUrl } from 'src/utils/get-request-base-url.util';
 
 @Injectable()
 // oxlint-disable-next-line twenty/inject-workspace-repository
@@ -509,6 +511,7 @@ export class AuthService {
     authorizeAppInput: AuthorizeAppInput,
     user: AuthContextUser,
     workspace: WorkspaceEntity,
+    request: Request,
   ): Promise<AuthorizeAppDTO> {
     const { clientId, codeChallenge } = authorizeAppInput;
 
@@ -648,6 +651,14 @@ export class AuthService {
         authorizeAppInput.state,
       );
     }
+
+    // RFC 9207: include `iss` in the authorization response so clients can
+    // detect mix-up attacks. Matches the `issuer` advertised at
+    // oauth-authorization-server (see OAuthDiscoveryController).
+    redirectUriValidation.parsed.searchParams.set(
+      'iss',
+      getRequestBaseUrl(request),
+    );
 
     return { redirectUrl: redirectUriValidation.parsed.toString() };
   }

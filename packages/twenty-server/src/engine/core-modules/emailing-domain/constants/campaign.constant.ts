@@ -1,12 +1,3 @@
-export const CAMPAIGN_MESSAGE_DELIVERY_STATUS = {
-  QUEUED: 'QUEUED',
-  SENT: 'SENT',
-  FAILED: 'FAILED',
-  BOUNCED: 'BOUNCED',
-  COMPLAINED: 'COMPLAINED',
-  SKIPPED: 'SKIPPED',
-} as const;
-
 export const MATERIALIZE_CAMPAIGN_JOB = 'MaterializeCampaignJob';
 export const SEND_CAMPAIGN_EMAIL_JOB = 'SendCampaignEmailJob';
 export const REFRESH_CAMPAIGN_STATS_JOB = 'RefreshCampaignStatsJob';

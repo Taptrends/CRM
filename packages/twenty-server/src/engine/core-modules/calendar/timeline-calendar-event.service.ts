@@ -11,6 +11,10 @@ import { TIMELINE_CALENDAR_EVENTS_DEFAULT_PAGE_SIZE } from 'src/engine/core-modu
 import { type TimelineCalendarEventsWithTotalDTO } from 'src/engine/core-modules/calendar/dtos/timeline-calendar-events-with-total.dto';
 import { FileUrlService } from 'src/engine/core-modules/file/file-url/file-url.service';
 import { RelatedPersonIdsService } from 'src/engine/core-modules/related-person-ids/services/related-person-ids.service';
+import {
+  getTargetFieldNameForObjectRecord,
+  type TargetFilter,
+} from 'src/engine/core-modules/target/utils/get-target-field-name-for-object-record.util';
 import { CalendarChannelEntity } from 'src/engine/metadata-modules/calendar-channel/entities/calendar-channel.entity';
 import { ConnectedAccountEntity } from 'src/engine/metadata-modules/connected-account/entities/connected-account.entity';
 import { UserWorkspaceEntity } from 'src/engine/core-modules/user-workspace/user-workspace.entity';
@@ -41,12 +45,14 @@ export class TimelineCalendarEventService {
     workspaceId,
     page = 1,
     pageSize = TIMELINE_CALENDAR_EVENTS_DEFAULT_PAGE_SIZE,
+    targetFilter,
   }: {
     currentWorkspaceMemberId: string;
     personIds: string[];
     workspaceId: string;
     page: number;
     pageSize: number;
+    targetFilter?: TargetFilter;
   }): Promise<TimelineCalendarEventsWithTotalDTO> {
     const authContext = buildSystemAuthContext(workspaceId);
 
@@ -68,22 +74,23 @@ export class TimelineCalendarEventService {
             { shouldBypassPermissionChecks: true },
           );
 
-        const totalNumberOfCalendarEvents = await calendarEventRepository.count(
-          {
-            where: {
+        const where = isDefined(targetFilter)
+          ? {
+              calendarEventTargets: {
+                [targetFilter.fieldName]: targetFilter.recordId,
+              },
+            }
+          : {
               calendarEventParticipants: {
                 personId: Any(personIds),
               },
-            },
-          },
+            };
+        const totalNumberOfCalendarEvents = await calendarEventRepository.count(
+          { where },
         );
 
         const calendarEventIds = await calendarEventRepository.find({
-          where: {
-            calendarEventParticipants: {
-              personId: Any(personIds),
-            },
-          },
+          where,
           select: {
             id: true,
             startsAt: true,
@@ -354,8 +361,10 @@ export class TimelineCalendarEventService {
       objectNameSingular,
       recordId,
     });
+    const targetFieldName =
+      getTargetFieldNameForObjectRecord(objectNameSingular);
 
-    if (personIds.length === 0) {
+    if (!isDefined(targetFieldName) && personIds.length === 0) {
       return {
         totalNumberOfCalendarEvents: 0,
         timelineCalendarEvents: [],
@@ -369,6 +378,9 @@ export class TimelineCalendarEventService {
       workspaceId,
       page,
       pageSize,
+      ...(isDefined(targetFieldName) && {
+        targetFilter: { fieldName: targetFieldName, recordId },
+      }),
     });
   }
 }

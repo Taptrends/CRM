@@ -8,6 +8,7 @@ import { GlobalWorkspaceOrmManager } from 'src/engine/twenty-orm/global-workspac
 import { type WorkspaceTransactionScope } from 'src/engine/twenty-orm/global-workspace-datasource/types/workspace-transaction-scope.type';
 import { buildSystemAuthContext } from 'src/engine/twenty-orm/utils/build-system-auth-context.util';
 import { type CalendarEventParticipantWorkspaceEntity } from 'src/modules/calendar/common/standard-objects/calendar-event-participant.workspace-entity';
+import { ParticipantTargetReconciliationService } from 'src/modules/match-participant/participant-target-reconciliation.service';
 import { addPersonEmailFiltersToQueryBuilder } from 'src/modules/match-participant/utils/add-person-email-filters-to-query-builder';
 import { findPersonByPrimaryOrAdditionalEmail } from 'src/modules/match-participant/utils/find-person-by-primary-or-additional-email';
 import { type MessageParticipantWorkspaceEntity } from 'src/modules/messaging/common/standard-objects/message-participant.workspace-entity';
@@ -50,6 +51,7 @@ type MatchParticipantsArgs<
       >,
 > = {
   participants: ParticipantWorkspaceEntity[];
+  sourceRecordIds: string[];
   objectMetadataName: ObjectMetadataName;
   matchWith: 'workspaceMemberOnly' | 'personOnly' | 'workspaceMemberAndPerson';
   transactionScope?: WorkspaceTransactionScope;
@@ -63,6 +65,7 @@ export class MatchParticipantService<
 > {
   constructor(
     private readonly globalWorkspaceOrmManager: GlobalWorkspaceOrmManager,
+    private readonly participantTargetReconciliationService: ParticipantTargetReconciliationService,
   ) {}
 
   private async getParticipantRepository({
@@ -94,11 +97,20 @@ export class MatchParticipantService<
 
   public async matchParticipants({
     participants,
+    sourceRecordIds,
     objectMetadataName,
     matchWith = 'workspaceMemberAndPerson',
     transactionScope,
   }: MatchParticipantsArgs<ParticipantWorkspaceEntity>) {
     if (participants.length === 0) {
+      await this.participantTargetReconciliationService.reconcileParticipantTargets(
+        {
+          sourceRecordIds,
+          objectMetadataName,
+          transactionScope,
+        },
+      );
+
       return;
     }
 
@@ -199,6 +211,14 @@ export class MatchParticipantService<
         })),
       );
     }
+
+    await this.participantTargetReconciliationService.reconcileParticipantTargets(
+      {
+        sourceRecordIds,
+        objectMetadataName,
+        transactionScope,
+      },
+    );
   }
 
   public async matchParticipantsForWorkspaceMembers({
@@ -219,16 +239,15 @@ export class MatchParticipantService<
         },
       });
 
-      const tobeRematchedParticipants = participants.map((participant) => {
-        return {
-          ...participant,
-          workspaceMemberId: null,
-        };
-      });
+      const rematchedParticipants = participants.map((participant) => ({
+        ...participant,
+        workspaceMemberId: null,
+      })) as ParticipantWorkspaceEntity[];
 
       await this.matchParticipants({
         matchWith: 'workspaceMemberOnly',
-        participants: tobeRematchedParticipants as ParticipantWorkspaceEntity[],
+        participants: rematchedParticipants,
+        sourceRecordIds: this.getSourceRecordIds(rematchedParticipants),
         objectMetadataName,
       });
     }, authContext);
@@ -284,8 +303,19 @@ export class MatchParticipantService<
       await this.matchParticipants({
         matchWith: 'personOnly',
         participants: tobeRematchedParticipants,
+        sourceRecordIds: this.getSourceRecordIds(tobeRematchedParticipants),
         objectMetadataName,
       });
     }, authContext);
+  }
+
+  private getSourceRecordIds(
+    participants: ParticipantWorkspaceEntity[],
+  ): string[] {
+    return participants.map((participant) =>
+      'messageId' in participant
+        ? participant.messageId
+        : participant.calendarEventId,
+    );
   }
 }

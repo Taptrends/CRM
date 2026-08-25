@@ -7,7 +7,7 @@ import { CAMPAIGN_PROVIDER_OUTCOME } from 'src/engine/core-modules/emailing-doma
 import { type CampaignProviderOutcome } from 'src/engine/core-modules/emailing-domain/types/campaign-provider-outcome.type';
 import { InjectWorkspaceScopedRepository } from 'src/engine/twenty-orm/workspace-scoped-repository/inject-workspace-scoped-repository.decorator';
 import { WorkspaceScopedRepository } from 'src/engine/twenty-orm/workspace-scoped-repository/workspace-scoped-repository';
-import { MessageCampaignLifecycleService } from 'src/modules/emailing/services/message-campaign-lifecycle.service';
+import { MessageCampaignStatisticsService } from 'src/modules/emailing/services/message-campaign-statistics.service';
 import { assertUnreachable, isDefined } from 'twenty-shared/utils';
 
 type CampaignDeliveryOutcomeUpdate = Partial<
@@ -22,7 +22,7 @@ export class MessageCampaignDeliveryFeedbackService {
   constructor(
     @InjectWorkspaceScopedRepository(CampaignDeliveryEntity)
     private readonly campaignDeliveryRepository: WorkspaceScopedRepository<CampaignDeliveryEntity>,
-    private readonly messageCampaignLifecycleService: MessageCampaignLifecycleService,
+    private readonly messageCampaignStatisticsService: MessageCampaignStatisticsService,
   ) {}
 
   async recordProviderOutcomeByProviderMessageId({
@@ -55,14 +55,12 @@ export class MessageCampaignDeliveryFeedbackService {
       update,
     );
 
-    await this.messageCampaignLifecycleService.scheduleStatsRefresh({
+    await this.messageCampaignStatisticsService.scheduleRefresh({
       workspaceId,
       campaignId: delivery.campaignId,
     });
   }
 
-  // Each outcome owns its own column, so a report that arrives late or twice
-  // rewrites the same value rather than erasing a different outcome.
   private buildOutcomeUpdate(
     outcome: CampaignProviderOutcome,
   ): CampaignDeliveryOutcomeUpdate {
@@ -75,8 +73,6 @@ export class MessageCampaignDeliveryFeedbackService {
         return { bouncedAt: occurredAt };
       case CAMPAIGN_PROVIDER_OUTCOME.COMPLAINED:
         return { complainedAt: occurredAt };
-      // The provider never accepted the message, so these are send failures
-      // rather than delivery outcomes.
       case CAMPAIGN_PROVIDER_OUTCOME.REJECTED:
         return {
           state: CAMPAIGN_DELIVERY_STATE.FAILED,
@@ -87,7 +83,6 @@ export class MessageCampaignDeliveryFeedbackService {
           state: CAMPAIGN_DELIVERY_STATE.FAILED,
           failureReason: CAMPAIGN_FAILURE_REASON.RENDERING_FAILED,
         };
-      // Transient, the provider keeps retrying, so nothing is decided yet.
       case CAMPAIGN_PROVIDER_OUTCOME.SOFT_BOUNCED:
         return {};
       default:
